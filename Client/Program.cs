@@ -1,37 +1,44 @@
-using System.Net;
 using System.Net.Http.Json;
-using Microsoft.AspNetCore.SignalR.Client; // Thêm thư viện SignalR
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.SignalR.Client;
 
-var baseUrl = args.Length > 0 ? args[0] : "http://localhost:5050";
-var trackedCode = args.Length > 1 ? args[1] : "SP002";
+Console.InputEncoding = Encoding.UTF8;
+Console.OutputEncoding = Encoding.UTF8;
 
-// =======================================================
-// PHẦN 1: KẾT NỐI SIGNALR (LẮNG NGHE THÔNG BÁO REAL-TIME)
-// =======================================================
-Console.WriteLine("--- KET NOI SIGNALR (NOTIFICATION SERVICE) ---");
+var baseUrl = args.Length > 0 ? args[0].TrimEnd('/') : "http://localhost:5050";
+var roleArg = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : null;
+var codeArg = args.Length > 2 ? args[2].Trim().ToUpperInvariant() : null;
+
+var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+jsonOptions.Converters.Add(new JsonStringEnumConverter());
+
+var role = roleArg switch
+{
+    "1" or "operator" => "operator",
+    "2" or "customer" => "customer",
+    _ => PromptRole()
+};
+
+string? trackedCode = null;
+
+Console.WriteLine($"--- KET NOI TOI {baseUrl} ({role.ToUpperInvariant()}) ---");
 await using var hubConnection = new HubConnectionBuilder()
     .WithUrl($"{baseUrl}/hubs/shipment")
     .WithAutomaticReconnect()
     .Build();
 
-// Đăng ký nhận thông báo từ Server qua sự kiện "SystemAlert"
-hubConnection.On<string>("SystemAlert", (message) =>
+hubConnection.On<string>("SystemAlert", message =>
 {
-    // Đổi màu chữ sang xanh lá cây cho dễ nhìn khi có thông báo tới
-    Console.ForegroundColor = ConsoleColor.Green;
-    Console.WriteLine($"\n[REAL-TIME ALERT] {message}");
-    Console.ResetColor();
+    WriteColored(ConsoleColor.Green, $"\n[REAL-TIME ALERT] {message}");
 });
 
-// Đăng ký nhận thông báo theo nhóm mã vận đơn qua sự kiện "GroupAlert"
-hubConnection.On<string>("GroupAlert", (message) =>
+hubConnection.On<string>("GroupAlert", message =>
 {
-    Console.ForegroundColor = ConsoleColor.Cyan;
-    Console.WriteLine($"\n[GROUP ALERT] {message}");
-    Console.ResetColor();
+    WriteColored(ConsoleColor.Cyan, $"\n[GROUP ALERT] {message}");
 });
 
-// Xử lý vòng đời kết nối trước khi StartAsync
 hubConnection.Reconnecting += error =>
 {
     Console.WriteLine($"\n[SignalR] Đang thử kết nối lại... ({error?.Message})");
@@ -40,8 +47,11 @@ hubConnection.Reconnecting += error =>
 
 hubConnection.Reconnected += async connectionId =>
 {
-    Console.WriteLine($"\n[SignalR] Đã kết nối lại (Id: {connectionId}). Đăng ký lại nhóm {trackedCode}...");
-    await hubConnection.InvokeAsync("JoinTrackingGroup", trackedCode);
+    Console.WriteLine($"\n[SignalR] Đã kết nối lại (Id: {connectionId}).");
+    if (!string.IsNullOrWhiteSpace(trackedCode))
+    {
+        await hubConnection.InvokeAsync("JoinTrackingGroup", trackedCode);
+    }
 };
 
 hubConnection.Closed += error =>
@@ -50,69 +60,271 @@ hubConnection.Closed += error =>
     return Task.CompletedTask;
 };
 
-// Bắt đầu mở kết nối
 await hubConnection.StartAsync();
-Console.WriteLine("Da ket noi SignalR thanh cong!\n");
+Console.WriteLine("Đã kết nối SignalR thành công!\n");
 
-// Đăng ký theo dõi riêng lộ trình của lô hàng (Test chức năng Group)
-await hubConnection.InvokeAsync("JoinTrackingGroup", trackedCode);
-await hubConnection.InvokeAsync("SendToTrackingGroup", trackedCode, $"Client đang theo dõi {trackedCode}");
+using var httpClient = new HttpClient { BaseAddress = new Uri(baseUrl) };
 
-
-// =======================================================
-// PHẦN 2: CÁC BƯỚC GỌI HTTP API CŨ (Giữ nguyên của bạn)
-// =======================================================
-using var httpClient = new HttpClient();
-httpClient.BaseAddress = new Uri(baseUrl);
-
-Console.WriteLine("\n--- BUOC 1: LAY DANH SACH LO HANG ---");
-var shipments = await httpClient.GetFromJsonAsync<List<ShipmentDto>>("/api/shipments");
-if (shipments != null)
+if (role == "operator")
 {
-    foreach (var s in shipments)
-    {
-        Console.WriteLine($"- Id: {s.Id}, Ma Van Don: {s.TrackingNumber}, Tuyen: {s.Route}, Phi: {s.Cost}, Trang thai: {s.Status}");
-    }
-}
-
-Console.WriteLine("\n--- BUOC 2: TAO MOI LO HANG HOP LE (Sẽ kích hoạt SignalR) ---");
-var newShipmentReq = new CreateShipmentRequest("SP004", "Đà Nẵng - Nha Trang", 120000);
-var createResponse = await httpClient.PostAsJsonAsync("/api/shipments", newShipmentReq);
-
-if (createResponse.StatusCode == HttpStatusCode.Created)
-{
-    var createdShipment = await createResponse.Content.ReadFromJsonAsync<ShipmentDto>();
-    Console.WriteLine($"[Thanh cong] Da tao lo hang Id: {createdShipment?.Id}, Location: {createResponse.Headers.Location}");
+    await RunOperatorLoopAsync(httpClient, jsonOptions);
 }
 else
 {
-    var error = await createResponse.Content.ReadFromJsonAsync<ApiError>();
-    Console.WriteLine($"[Loi] {error?.Code}: {error?.Message}");
+    trackedCode = string.IsNullOrWhiteSpace(codeArg)
+        ? PromptInput("Nhập mã bưu gửi cần theo dõi (mặc định BG002): ", "BG002").ToUpperInvariant()
+        : codeArg;
+
+    await hubConnection.InvokeAsync("JoinTrackingGroup", trackedCode);
+    await RunCustomerLoopAsync(httpClient, hubConnection, jsonOptions, trackedCode, code => trackedCode = code);
 }
 
-Console.WriteLine("\n--- BUOC 3: LAY CHI TIET LO HANG (Id = 1) ---");
-var detailResponse = await httpClient.GetAsync("/api/shipments/1");
-if (detailResponse.IsSuccessStatusCode)
+static string PromptRole()
 {
-    var detail = await detailResponse.Content.ReadFromJsonAsync<ShipmentDto>();
-    Console.WriteLine($"Chi tiet: {detail?.TrackingNumber} - {detail?.Route}");
+    Console.WriteLine("Chọn vai trò chạy Client:");
+    Console.WriteLine("  1. Operator (Nhân viên tạo đơn & cập nhật hành trình)");
+    Console.WriteLine("  2. Customer (Khách hàng tra cứu & nhận thông báo real-time)");
+    Console.Write("Lựa chọn (1/2): ");
+    var choice = Console.ReadLine()?.Trim();
+    return choice == "1" ? "operator" : "customer";
 }
 
-Console.WriteLine("\n--- BUOC 4: Kiem tra POST LỖI (Gia am) ---");
-var badReq = new CreateShipmentRequest("SP005", "Sai Gon - Ha Noi", -50000);
-var badResponse = await httpClient.PostAsJsonAsync("/api/shipments", badReq);
-if (badResponse.StatusCode == HttpStatusCode.BadRequest)
+static string PromptInput(string label, string? defaultValue = null)
 {
-    var error = await badResponse.Content.ReadFromJsonAsync<ApiError>();
-    Console.WriteLine($"[Tu choi] {error?.Code}: {error?.Message}");
+    Console.Write(label);
+    var value = Console.ReadLine()?.Trim();
+    return string.IsNullOrWhiteSpace(value) ? (defaultValue ?? string.Empty) : value;
 }
 
-// Lệnh này giúp màn hình Console không bị tắt ngay, 
-// để máy khách tiếp tục "đứng chờ" nhận các thông báo Real-time tiếp theo
-Console.WriteLine("\nAn phim bat ky de thoat chuong trinh...");
-Console.ReadKey();
+static void WriteColored(ConsoleColor color, string text)
+{
+    Console.ForegroundColor = color;
+    Console.WriteLine(text);
+    Console.ResetColor();
+}
 
-// --- DTOs ---
-public record ShipmentDto(int Id, string TrackingNumber, string? Route, decimal Cost, string Status);
-public record CreateShipmentRequest(string TrackingNumber, string? Route, decimal Cost);
+static async Task RunOperatorLoopAsync(HttpClient http, JsonSerializerOptions jsonOptions)
+{
+    while (true)
+    {
+        Console.WriteLine("\n=== MENU OPERATOR ===");
+        Console.WriteLine("1. Xem danh sách bưu gửi");
+        Console.WriteLine("2. Tạo bưu gửi mới");
+        Console.WriteLine("3. Cập nhật vị trí / trạng thái hành trình");
+        Console.WriteLine("4. Xem lịch sử hành trình theo mã");
+        Console.WriteLine("0. Thoát");
+        var choice = PromptInput("Chọn chức năng: ");
+
+        switch (choice)
+        {
+            case "1":
+                await PrintAllShipmentsAsync(http, jsonOptions);
+                break;
+            case "2":
+                await CreateShipmentAsync(http, jsonOptions);
+                break;
+            case "3":
+                await AddShipmentEventAsync(http, jsonOptions);
+                break;
+            case "4":
+                var code = PromptInput("Nhập mã bưu gửi: ").ToUpperInvariant();
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    await PrintHistoryAsync(http, jsonOptions, code);
+                }
+                break;
+            case "0":
+                return;
+            default:
+                Console.WriteLine("Lựa chọn không hợp lệ.");
+                break;
+        }
+    }
+}
+
+static async Task RunCustomerLoopAsync(
+    HttpClient http,
+    HubConnection hub,
+    JsonSerializerOptions jsonOptions,
+    string initialCode,
+    Action<string> updateTrackedCode)
+{
+    var currentCode = initialCode;
+    await PrintShipmentDetailAsync(http, jsonOptions, currentCode);
+    await PrintHistoryAsync(http, jsonOptions, currentCode);
+
+    while (true)
+    {
+        Console.WriteLine($"\n=== MENU CUSTOMER (Đang theo dõi: {currentCode}) ===");
+        Console.WriteLine("1. Xem trạng thái hiện tại");
+        Console.WriteLine("2. Xem toàn bộ lịch sử hành trình");
+        Console.WriteLine("3. Đổi mã bưu gửi theo dõi");
+        Console.WriteLine("0. Thoát");
+        var choice = PromptInput("Chọn chức năng (hoặc giữ mở để nhận thông báo real-time): ");
+
+        switch (choice)
+        {
+            case "1":
+                await PrintShipmentDetailAsync(http, jsonOptions, currentCode);
+                break;
+            case "2":
+                await PrintHistoryAsync(http, jsonOptions, currentCode);
+                break;
+            case "3":
+                var nextCode = PromptInput("Nhập mã bưu gửi mới: ").ToUpperInvariant();
+                if (!string.IsNullOrWhiteSpace(nextCode))
+                {
+                    currentCode = nextCode;
+                    updateTrackedCode(currentCode);
+                    await hub.InvokeAsync("JoinTrackingGroup", currentCode);
+                    await PrintShipmentDetailAsync(http, jsonOptions, currentCode);
+                }
+                break;
+            case "0":
+                return;
+            default:
+                Console.WriteLine("Lựa chọn không hợp lệ.");
+                break;
+        }
+    }
+}
+
+static async Task PrintAllShipmentsAsync(HttpClient http, JsonSerializerOptions jsonOptions)
+{
+    var shipments = await http.GetFromJsonAsync<List<Shipment>>("/shipments", jsonOptions);
+    if (shipments is null || shipments.Count == 0)
+    {
+        Console.WriteLine("Chưa có bưu gửi nào.");
+        return;
+    }
+
+    foreach (var s in shipments)
+    {
+        Console.WriteLine($"- {s.TrackingCode} | {s.Sender} -> {s.Receiver} | {s.Status} | Vị trí: {s.CurrentLocation} | {s.UpdatedAt.ToLocalTime():HH:mm:ss dd/MM}");
+    }
+}
+
+static async Task CreateShipmentAsync(HttpClient http, JsonSerializerOptions jsonOptions)
+{
+    var sender = PromptInput("Người gửi: ");
+    var receiver = PromptInput("Người nhận: ");
+    var location = PromptInput("Vị trí tiếp nhận ban đầu: ");
+    var note = PromptInput("Ghi chú (Enter để bỏ qua): ");
+
+    var response = await http.PostAsJsonAsync(
+        "/shipments",
+        new CreateShipmentRequest(sender, receiver, location, string.IsNullOrWhiteSpace(note) ? null : note));
+
+    if (response.IsSuccessStatusCode)
+    {
+        var created = await response.Content.ReadFromJsonAsync<Shipment>(jsonOptions);
+        Console.WriteLine($"[Thành công] Đã tạo bưu gửi {created?.TrackingCode} ({created?.Status}).");
+        return;
+    }
+
+    await PrintApiErrorAsync(response, jsonOptions);
+}
+
+static async Task AddShipmentEventAsync(HttpClient http, JsonSerializerOptions jsonOptions)
+{
+    var code = PromptInput("Mã bưu gửi: ").ToUpperInvariant();
+    var location = PromptInput("Vị trí hiện tại: ");
+    Console.WriteLine("Trạng thái hợp lệ: Created, InTransit, AtHub, Delivered, Failed");
+    var status = PromptInput("Trạng thái mới: ");
+    var note = PromptInput("Ghi chú (Enter để bỏ qua): ");
+
+    var response = await http.PostAsJsonAsync(
+        $"/shipments/{code}/events",
+        new AddShipmentEventRequest(location, status, string.IsNullOrWhiteSpace(note) ? null : note));
+
+    if (response.IsSuccessStatusCode)
+    {
+        var ev = await response.Content.ReadFromJsonAsync<ShipmentEvent>(jsonOptions);
+        Console.WriteLine($"[Thành công] Đã cập nhật {ev?.TrackingCode} -> {ev?.Status} tại {ev?.Location}.");
+        return;
+    }
+
+    await PrintApiErrorAsync(response, jsonOptions);
+}
+
+static async Task PrintShipmentDetailAsync(HttpClient http, JsonSerializerOptions jsonOptions, string trackingCode)
+{
+    var response = await http.GetAsync($"/shipments/{trackingCode}");
+    if (!response.IsSuccessStatusCode)
+    {
+        await PrintApiErrorAsync(response, jsonOptions);
+        return;
+    }
+
+    var s = await response.Content.ReadFromJsonAsync<Shipment>(jsonOptions);
+    if (s is not null)
+    {
+        Console.WriteLine($"\n[Thông tin {s.TrackingCode}] {s.Sender} -> {s.Receiver} | Trạng thái: {s.Status} | Vị trí: {s.CurrentLocation} | Cập nhật: {s.UpdatedAt.ToLocalTime():HH:mm:ss dd/MM}");
+    }
+}
+
+static async Task PrintHistoryAsync(HttpClient http, JsonSerializerOptions jsonOptions, string trackingCode)
+{
+    var response = await http.GetAsync($"/shipments/{trackingCode}/history");
+    if (!response.IsSuccessStatusCode)
+    {
+        await PrintApiErrorAsync(response, jsonOptions);
+        return;
+    }
+
+    var history = await response.Content.ReadFromJsonAsync<List<ShipmentEvent>>(jsonOptions);
+    if (history is null || history.Count == 0)
+    {
+        Console.WriteLine($"Chưa có lịch sử cho {trackingCode}.");
+        return;
+    }
+
+    Console.WriteLine($"\n--- Lịch sử hành trình {trackingCode} ---");
+    foreach (var ev in history)
+    {
+        var noteText = string.IsNullOrWhiteSpace(ev.Note) ? "" : $" ({ev.Note})";
+        Console.WriteLine($"  * {ev.Timestamp.ToLocalTime():HH:mm:ss dd/MM} | {ev.Status} | {ev.Location}{noteText}");
+    }
+}
+
+static async Task PrintApiErrorAsync(HttpResponseMessage response, JsonSerializerOptions jsonOptions)
+{
+    try
+    {
+        var error = await response.Content.ReadFromJsonAsync<ApiError>(jsonOptions);
+        Console.WriteLine($"[Lỗi {(int)response.StatusCode}] {error?.Code}: {error?.Message}");
+    }
+    catch
+    {
+        Console.WriteLine($"[Lỗi HTTP {(int)response.StatusCode}]");
+    }
+}
+
+// --- DTOs & Models ---
+public enum ShipmentStatus
+{
+    Created,
+    InTransit,
+    AtHub,
+    Delivered,
+    Failed
+}
+
+public record Shipment(
+    string TrackingCode,
+    string Sender,
+    string Receiver,
+    string CurrentLocation,
+    ShipmentStatus Status,
+    DateTimeOffset UpdatedAt);
+
+public record ShipmentEvent(
+    string TrackingCode,
+    string Location,
+    ShipmentStatus Status,
+    DateTimeOffset Timestamp,
+    string? Note);
+
+public record CreateShipmentRequest(string Sender, string Receiver, string Location, string? Note = null);
+public record AddShipmentEventRequest(string Location, string Status, string? Note = null);
 public record ApiError(string Code, string Message);
