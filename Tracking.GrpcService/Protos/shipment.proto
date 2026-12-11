@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+option csharp_namespace = "Tracking.GrpcService";
+
+package shipment;
+
+service ShipmentGrpc {
+  rpc CreateShipment (CreateShipmentRequest) returns (ShipmentReply);
+  rpc AddShipmentEvent (AddShipmentEventRequest) returns (ShipmentEventReply);
+  rpc GetShipmentByCode (GetShipmentByCodeRequest) returns (ShipmentReply);
+  rpc GetShipmentHistory (GetShipmentHistoryRequest) returns (ShipmentHistoryReply);
+  rpc GetAllShipments (GetAllShipmentsRequest) returns (GetAllShipmentsReply);
+}
+
+enum ShipmentStatus {
+  Created = 0;
+  InTransit = 1;
+  AtHub = 2;
+  Delivered = 3;
+  Failed = 4;
+}
+
+message CreateShipmentRequest {
+  string sender = 1;
+  string receiver = 2;
+  string location = 3;
+  string note = 4;
+}
+
+message AddShipmentEventRequest {
+  string tracking_code = 1;
+  string location = 2;
+  ShipmentStatus status = 3;
+  string note = 4;
+}
+
+message GetShipmentByCodeRequest {
+  string tracking_code = 1;
+}
+
+message GetShipmentHistoryRequest {
+  string tracking_code = 1;
+}
+
+message ShipmentReply {
+  string tracking_code = 1;
+  string sender = 2;
+  string receiver = 3;
+  string current_location = 4;
+  ShipmentStatus status = 5;
+  string updated_at = 6;
+}
+
+message ShipmentEventReply {
+  string tracking_code = 1;
+  string location = 2;
+  ShipmentStatus status = 3;
+  string timestamp = 4;
+  string note = 5;
+}
+
+message ShipmentHistoryReply {
+  string tracking_code = 1;
+  repeated ShipmentEventReply events = 2;
+}
+
+message GetAllShipmentsRequest {
+  string keyword = 1;
+}
+
+message GetAllShipmentsReply {
+  repeated ShipmentReply shipments = 1;
+}

@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="Api/Api.csproj" />
   <Project Path="Client/Client.csproj" />
+  <Project Path="Tracking.GrpcService/Tracking.GrpcService.csproj" />
 </Solution>
