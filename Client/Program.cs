@@ -7,9 +7,12 @@ using Microsoft.AspNetCore.SignalR.Client;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
-var baseUrl = args.Length > 0 ? args[0].TrimEnd('/') : "http://localhost:5050";
+var baseUrl = args.Length > 0 ? args[0].TrimEnd('/') : "http://localhost:5055";
 var roleArg = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : null;
 var codeArg = args.Length > 2 ? args[2].Trim().ToUpperInvariant() : null;
+var notificationUrl = args.Length > 3
+    ? args[3].TrimEnd('/')
+    : (Environment.GetEnvironmentVariable("NOTIFICATION_URL")?.TrimEnd('/') ?? "http://localhost:5200");
 
 var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 jsonOptions.Converters.Add(new JsonStringEnumConverter());
@@ -23,9 +26,9 @@ var role = roleArg switch
 
 string? trackedCode = null;
 
-Console.WriteLine($"--- KET NOI TOI {baseUrl} ({role.ToUpperInvariant()}) ---");
+Console.WriteLine($"--- KET NOI API: {baseUrl} | SIGNALR: {notificationUrl} ({role.ToUpperInvariant()}) ---");
 await using var hubConnection = new HubConnectionBuilder()
-    .WithUrl($"{baseUrl}/hubs/shipment")
+    .WithUrl($"{notificationUrl}/hubs/shipment")
     .WithAutomaticReconnect()
     .Build();
 

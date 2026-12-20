@@ -1,7 +1,8 @@
 using System.Text.Json.Serialization;
+using Api.Services;
 using Grpc.Core;
 using Grpc.Net.Client;
-using Microsoft.AspNetCore.SignalR;
+using Messaging.Contracts;
 using GrpcShipment = Tracking.GrpcService;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -23,8 +24,8 @@ builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(trackingGrpcUrl));
 builder.Services.AddSingleton(sp =>
     new GrpcShipment.ShipmentGrpc.ShipmentGrpcClient(sp.GetRequiredService<GrpcChannel>()));
 
-// Đăng ký dịch vụ SignalR
-builder.Services.AddSignalR();
+// Đăng ký RabbitMQ Publisher dạng Singleton
+builder.Services.AddSingleton<RabbitMqEventPublisher>();
 
 var app = builder.Build();
 
@@ -72,11 +73,11 @@ app.MapGet("/shipments/{trackingCode}", async (
     }
 });
 
-// Tạo bưu gửi mới qua gRPC và phát thông báo real-time
+// Tạo bưu gửi mới qua gRPC và publish sự kiện lên RabbitMQ
 app.MapPost("/shipments", async (
     CreateShipmentRequest request,
     GrpcShipment.ShipmentGrpc.ShipmentGrpcClient grpcClient,
-    IHubContext<ShipmentHub> hubContext,
+    RabbitMqEventPublisher eventPublisher,
     HttpContext httpContext) =>
 {
     if (string.IsNullOrWhiteSpace(request.Sender) ||
@@ -106,20 +107,28 @@ app.MapPost("/shipments", async (
         return MapRpcException(ex);
     }
 
-    await hubContext.Clients.All.SendAsync(
-        "SystemAlert",
-        $"[Hệ thống] Bưu gửi mới {createdShipment.TrackingCode} ({createdShipment.Sender} -> {createdShipment.Receiver}) vừa được tạo.",
-        httpContext.RequestAborted);
+    var notificationEvent = new ShipmentNotificationEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}"[..16],
+        EventType: ShipmentEventTypes.ShipmentCreated,
+        TrackingCode: createdShipment.TrackingCode,
+        Sender: createdShipment.Sender,
+        Receiver: createdShipment.Receiver,
+        Location: createdShipment.CurrentLocation,
+        Status: createdShipment.Status.ToString(),
+        Note: string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim(),
+        OccurredAt: createdShipment.UpdatedAt);
+
+    await eventPublisher.PublishAsync(notificationEvent, httpContext.RequestAborted);
 
     return Results.Created($"/shipments/{createdShipment.TrackingCode}", createdShipment);
 });
 
-// Cập nhật vị trí/trạng thái qua gRPC và phát thông báo nhóm SignalR
+// Cập nhật vị trí/trạng thái qua gRPC và publish sự kiện lên RabbitMQ
 app.MapPost("/shipments/{trackingCode}/events", async (
     string trackingCode,
     AddShipmentEventRequest request,
     GrpcShipment.ShipmentGrpc.ShipmentGrpcClient grpcClient,
-    IHubContext<ShipmentHub> hubContext,
+    RabbitMqEventPublisher eventPublisher,
     HttpContext httpContext) =>
 {
     var code = NormalizeCode(trackingCode);
@@ -156,10 +165,18 @@ app.MapPost("/shipments/{trackingCode}/events", async (
         return MapRpcException(ex);
     }
 
-    await hubContext.Clients.Group(code).SendAsync(
-        "GroupAlert",
-        $"[Hành trình {code}] Trạng thái: {createdEvent.Status} | Vị trí: {createdEvent.Location} | Lúc: {createdEvent.Timestamp:HH:mm:ss dd/MM}",
-        httpContext.RequestAborted);
+    var notificationEvent = new ShipmentNotificationEvent(
+        EventId: $"EVT-{Guid.NewGuid():N}"[..16],
+        EventType: ShipmentEventTypes.ShipmentStatusChanged,
+        TrackingCode: createdEvent.TrackingCode,
+        Sender: null,
+        Receiver: null,
+        Location: createdEvent.Location,
+        Status: createdEvent.Status.ToString(),
+        Note: createdEvent.Note,
+        OccurredAt: createdEvent.Timestamp);
+
+    await eventPublisher.PublishAsync(notificationEvent, httpContext.RequestAborted);
 
     return Results.Created($"/shipments/{code}/history", createdEvent);
 });
@@ -185,9 +202,6 @@ app.MapGet("/shipments/{trackingCode}/history", async (
         return MapRpcException(ex);
     }
 });
-
-// Ánh xạ endpoint cho SignalR Hub
-app.MapHub<ShipmentHub>("/hubs/shipment");
 
 app.Run();
 
@@ -246,42 +260,6 @@ static GrpcShipment.ShipmentStatus ToGrpcStatus(ShipmentStatus status) => status
     ShipmentStatus.Failed => GrpcShipment.ShipmentStatus.Failed,
     _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
 };
-
-// --- Lớp Hub quản lý kết nối SignalR ---
-public class ShipmentHub : Hub
-{
-    private string ShortId => Context.ConnectionId.Length > 8 ? Context.ConnectionId[..8] : Context.ConnectionId;
-
-    // Chạy khi có một máy khách kết nối vào
-    public override async Task OnConnectedAsync()
-    {
-        await Clients.All.SendAsync("SystemAlert", $"[Hệ thống] Một client vừa kết nối: {ShortId}");
-        await base.OnConnectedAsync();
-    }
-
-    // Chạy khi một máy khách ngắt kết nối
-    public override async Task OnDisconnectedAsync(Exception? exception)
-    {
-        await Clients.All.SendAsync("SystemAlert", $"[Hệ thống] Client {ShortId} đã ngắt kết nối.");
-        await base.OnDisconnectedAsync(exception);
-    }
-
-    // Cho phép máy khách đăng ký theo dõi 1 mã bưu gửi cụ thể (Group)
-    public async Task JoinTrackingGroup(string trackingCode)
-    {
-        var code = trackingCode.Trim().ToUpperInvariant();
-        await Groups.AddToGroupAsync(Context.ConnectionId, code);
-        await Clients.Caller.SendAsync("SystemAlert", $"[Thông báo] Bạn đã đăng ký theo dõi bưu gửi: {code}");
-        await Clients.Group(code).SendAsync("GroupAlert", $"[Nhóm {code}] Client {ShortId} vừa tham gia theo dõi.");
-    }
-
-    // Gửi thông báo tới riêng các client đang theo dõi mã bưu gửi
-    public async Task SendToTrackingGroup(string trackingCode, string message)
-    {
-        var code = trackingCode.Trim().ToUpperInvariant();
-        await Clients.Group(code).SendAsync("GroupAlert", $"[Nhóm {code}] {message}");
-    }
-}
 
 // --- DTOs & Models ---
 public enum ShipmentStatus

@@ -1,5 +1,7 @@
 <Solution>
   <Project Path="Api/Api.csproj" />
   <Project Path="Client/Client.csproj" />
+  <Project Path="Messaging.Contracts/Messaging.Contracts.csproj" />
+  <Project Path="Notification.Service/Notification.Service.csproj" />
   <Project Path="Tracking.GrpcService/Tracking.GrpcService.csproj" />
 </Solution>
