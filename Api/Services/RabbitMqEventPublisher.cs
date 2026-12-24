@@ -6,7 +6,7 @@ using RabbitMQ.Client;
 namespace Api.Services;
 
 /// <summary>
-/// Singleton RabbitMQ publisher that reuses a single IConnection and publishes durable JSON events.
+/// Singleton RabbitMQ publisher that publishes domain events to a durable topic exchange.
 /// </summary>
 public sealed class RabbitMqEventPublisher : IAsyncDisposable
 {
@@ -36,17 +36,20 @@ public sealed class RabbitMqEventPublisher : IAsyncDisposable
         };
     }
 
-    public async Task PublishAsync(ShipmentNotificationEvent notificationEvent, CancellationToken cancellationToken)
+    public async Task PublishAsync(
+        string routingKey,
+        ShipmentNotificationEvent notificationEvent,
+        CancellationToken cancellationToken)
     {
         try
         {
             var connection = await GetOrCreateConnectionAsync(cancellationToken);
             await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
-            await channel.QueueDeclareAsync(
-                queue: QueueNames.ShipmentEvents,
+            await channel.ExchangeDeclareAsync(
+                exchange: EventNames.Exchange,
+                type: ExchangeType.Topic,
                 durable: true,
-                exclusive: false,
                 autoDelete: false,
                 arguments: null,
                 cancellationToken: cancellationToken);
@@ -58,23 +61,25 @@ public sealed class RabbitMqEventPublisher : IAsyncDisposable
             {
                 ContentType = "application/json",
                 MessageId = notificationEvent.EventId,
+                Type = notificationEvent.EventType,
                 Persistent = true
             };
 
             await channel.BasicPublishAsync(
-                exchange: string.Empty,
-                routingKey: QueueNames.ShipmentEvents,
+                exchange: EventNames.Exchange,
+                routingKey: routingKey,
                 mandatory: false,
                 basicProperties: properties,
                 body: body,
                 cancellationToken: cancellationToken);
 
             _logger.LogInformation(
-                "Đã publish sự kiện {EventType} ({EventId}) cho bưu gửi {TrackingCode} vào hàng đợi {Queue}.",
+                "Đã publish sự kiện {EventType} v{Version} ({EventId}) với routing key '{RoutingKey}' lên exchange {Exchange}.",
                 notificationEvent.EventType,
+                notificationEvent.Version,
                 notificationEvent.EventId,
-                notificationEvent.TrackingCode,
-                QueueNames.ShipmentEvents);
+                routingKey,
+                EventNames.Exchange);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

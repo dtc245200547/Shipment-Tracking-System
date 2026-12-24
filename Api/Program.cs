@@ -109,7 +109,8 @@ app.MapPost("/shipments", async (
 
     var notificationEvent = new ShipmentNotificationEvent(
         EventId: $"EVT-{Guid.NewGuid():N}"[..16],
-        EventType: ShipmentEventTypes.ShipmentCreated,
+        EventType: RoutingKeys.ShipmentCreated,
+        Version: "1.0",
         TrackingCode: createdShipment.TrackingCode,
         Sender: createdShipment.Sender,
         Receiver: createdShipment.Receiver,
@@ -118,7 +119,7 @@ app.MapPost("/shipments", async (
         Note: string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim(),
         OccurredAt: createdShipment.UpdatedAt);
 
-    await eventPublisher.PublishAsync(notificationEvent, httpContext.RequestAborted);
+    await eventPublisher.PublishAsync(RoutingKeys.ShipmentCreated, notificationEvent, httpContext.RequestAborted);
 
     return Results.Created($"/shipments/{createdShipment.TrackingCode}", createdShipment);
 });
@@ -167,7 +168,8 @@ app.MapPost("/shipments/{trackingCode}/events", async (
 
     var notificationEvent = new ShipmentNotificationEvent(
         EventId: $"EVT-{Guid.NewGuid():N}"[..16],
-        EventType: ShipmentEventTypes.ShipmentStatusChanged,
+        EventType: RoutingKeys.ShipmentStatusChanged,
+        Version: "1.0",
         TrackingCode: createdEvent.TrackingCode,
         Sender: null,
         Receiver: null,
@@ -176,7 +178,7 @@ app.MapPost("/shipments/{trackingCode}/events", async (
         Note: createdEvent.Note,
         OccurredAt: createdEvent.Timestamp);
 
-    await eventPublisher.PublishAsync(notificationEvent, httpContext.RequestAborted);
+    await eventPublisher.PublishAsync(RoutingKeys.ShipmentStatusChanged, notificationEvent, httpContext.RequestAborted);
 
     return Results.Created($"/shipments/{code}/history", createdEvent);
 });

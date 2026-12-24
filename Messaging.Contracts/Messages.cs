@@ -1,19 +1,26 @@
 namespace Messaging.Contracts;
 
-public static class QueueNames
+public static class EventNames
 {
-    public const string ShipmentEvents = "shipment.events.queue";
+    public const string Exchange = "shipment.events";
 }
 
-public static class ShipmentEventTypes
+public static class RoutingKeys
 {
-    public const string ShipmentCreated = "ShipmentCreated";
-    public const string ShipmentStatusChanged = "ShipmentStatusChanged";
+    public const string ShipmentCreated = "shipment.created";
+    public const string ShipmentStatusChanged = "shipment.status.changed";
+    public const string AllShipmentsPattern = "shipment.#";
+}
+
+public static class QueueNames
+{
+    public const string NotificationQueue = "shipment.notifications";
 }
 
 public sealed record ShipmentNotificationEvent(
     string EventId,
     string EventType,
+    string Version,
     string TrackingCode,
     string? Sender,
     string? Receiver,
