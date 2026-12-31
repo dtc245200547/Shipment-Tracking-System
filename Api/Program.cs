@@ -24,11 +24,13 @@ builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(trackingGrpcUrl));
 builder.Services.AddSingleton(sp =>
     new GrpcShipment.ShipmentGrpc.ShipmentGrpcClient(sp.GetRequiredService<GrpcChannel>()));
 
-// Đăng ký RabbitMQ Publisher dạng Singleton
+// Đăng ký RabbitMQ Publisher dạng Singleton và Health Check
 builder.Services.AddSingleton<RabbitMqEventPublisher>();
+builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
+app.MapHealthChecks("/health");
 app.MapGet("/", () => Results.Ok(new { service = "Shipment Tracking API", status = "Running" }));
 
 // Tra cứu danh sách bưu gửi qua gRPC (hỗ trợ lọc theo keyword)

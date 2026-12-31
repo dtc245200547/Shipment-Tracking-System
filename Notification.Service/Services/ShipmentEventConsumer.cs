@@ -204,4 +204,14 @@ public sealed class ShipmentEventConsumer : BackgroundService
             await channel.BasicNackAsync(eventArgs.DeliveryTag, multiple: false, requeue: true, cancellationToken: stoppingToken);
         }
     }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _logger.LogInformation(
+            "Notification.Service đang dừng an toàn (PID={Pid}). Tổng số sự kiện đã xử lý: {ProcessedCount}.",
+            Environment.ProcessId,
+            _processedEventIds.Count);
+
+        await base.StopAsync(cancellationToken);
+    }
 }

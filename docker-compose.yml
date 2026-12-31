@@ -1,0 +1,78 @@
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: shipment-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shipment-net
+
+  tracking-grpc:
+    build:
+      context: .
+      dockerfile: Tracking.GrpcService/Dockerfile
+    container_name: shipment-tracking-grpc
+    ports:
+      - "5102:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__DefaultConnection=Data Source=/data/shipments.db
+    volumes:
+      - tracking-data:/data
+    networks:
+      - shipment-net
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: Notification.Service/Dockerfile
+    container_name: shipment-notification-service
+    ports:
+      - "5200:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - RabbitMQ__HostName=rabbitmq
+      - RabbitMQ__Port=5672
+      - RabbitMQ__UserName=guest
+      - RabbitMQ__Password=guest
+      - RabbitMQ__BindingPattern=shipment.#
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - shipment-net
+
+  api:
+    build:
+      context: .
+      dockerfile: Api/Dockerfile
+    container_name: shipment-api
+    ports:
+      - "5055:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - GrpcSettings__TrackingServiceUrl=http://tracking-grpc:8080
+      - RabbitMQ__HostName=rabbitmq
+      - RabbitMQ__Port=5672
+      - RabbitMQ__UserName=guest
+      - RabbitMQ__Password=guest
+    depends_on:
+      tracking-grpc:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - shipment-net
+
+volumes:
+  tracking-data:
+
+networks:
+  shipment-net:
+    driver: bridge
